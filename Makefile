@@ -71,8 +71,10 @@ test-templates:
 	@go generate ./...
 	@go test -exec sudo -count=1 -timeout 60m -v -run TestConfig/$(IMAGE)
 
+E2E_PLATFORM ?= linux/amd64
+
 e2e: docker-build .build
-	@go test -v -exec sudo -count=1 -timeout 60m -ldflags "-X '$(MODULE).Version=$(VERSION)' -X '$(MODULE).BuildDate=$(shell date)'" ./e2e -args -images $(E2E_IMAGES)
+	@go test -v -exec sudo -count=1 -timeout 60m -ldflags "-X '$(MODULE).Version=$(VERSION)' -X '$(MODULE).BuildDate=$(shell date)'" ./e2e -args -images $(E2E_IMAGES) -platform $(E2E_PLATFORM)
 
 docs-up-to-date:
 	@$(MAKE) cli-docs

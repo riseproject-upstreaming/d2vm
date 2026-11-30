@@ -30,6 +30,7 @@ builds:
   goarch:
   - amd64
   - arm64
+  - riscv64
 checksum:
   name_template: 'checksums.txt'
 signs:

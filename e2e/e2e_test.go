@@ -64,8 +64,18 @@ var (
 		}
 		return imgs
 	}()
-	imgs = flag.String("images", "", "comma separated list of images to test, must be one of: "+strings.Join(imgNames, ","))
+	imgs     = flag.String("images", "", "comma separated list of images to test, must be one of: "+strings.Join(imgNames, ","))
+	platform = flag.String("platform", "linux/amd64", "platform of the images to test: linux/amd64 or linux/riscv64")
 )
+
+// platforms are the qemu architecture and UEFI firmware used to boot the images of each platform.
+var platforms = map[string]struct {
+	arch     string
+	firmware string
+}{
+	"linux/amd64":   {arch: "x86_64", firmware: "/usr/share/ovmf/OVMF.fd"},
+	"linux/riscv64": {arch: "riscv64", firmware: "/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd"},
+}
 
 func TestConvert(t *testing.T) {
 	require := require2.New(t)
@@ -97,6 +107,18 @@ func TestConvert(t *testing.T) {
 		},
 	}
 
+	plat, ok := platforms[*platform]
+	if !ok {
+		t.Fatalf("invalid platform: %q", *platform)
+	}
+	// only grub-efi is supported on platforms other than linux/amd64
+	efiOnly := *platform != "linux/amd64"
+	// emulated guests boot slower
+	bootTimeout := 2 * time.Minute
+	if *platform != d2vm.Arch {
+		bootTimeout = 10 * time.Minute
+	}
+
 	var testImgs []img
 imgs:
 	for _, v := range strings.Split(*imgs, ",") {
@@ -114,6 +136,9 @@ imgs:
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if efiOnly && tt.efi {
+				t.Skipf("only the default grub-efi bootloader is supported on %s", *platform)
+			}
 
 			dir := filepath.Join("/tmp", "d2vm-e2e", tt.name)
 			require.NoError(os.MkdirAll(dir, os.ModePerm))
@@ -135,7 +160,7 @@ imgs:
 						require.NoError(os.Remove(out))
 					}
 
-					require.NoError(docker.RunD2VM(ctx, d2vm.Image, d2vm.Version, dir, dir, "convert", append([]string{"-p", "root", "-o", "/out/" + filepath.Base(out), "-v", "--keep-cache", "--boot-size=250", img.name}, tt.args...)...))
+					require.NoError(docker.RunD2VM(ctx, d2vm.Image, d2vm.Version, dir, dir, "convert", append([]string{"-p", "root", "-o", "/out/" + filepath.Base(out), "-v", "--keep-cache", "--boot-size=250", "--platform=" + *platform, img.name}, tt.args...)...))
 
 					inr, inw := io.Pipe()
 					defer inr.Close()
@@ -143,7 +168,7 @@ imgs:
 					defer outw.Close()
 					var success atomic.Bool
 					go func() {
-						time.AfterFunc(2*time.Minute, cancel)
+						time.AfterFunc(bootTimeout, cancel)
 						defer inw.Close()
 						defer outr.Close()
 						login := []byte("login:")
@@ -202,9 +227,9 @@ imgs:
 							cancel()
 						}
 					}()
-					opts := []qemu.Option{qemu.WithStdin(inr), qemu.WithStdout(io.MultiWriter(outw, os.Stdout)), qemu.WithStderr(io.Discard), qemu.WithMemory(2048), qemu.WithCPUs(2)}
-					if tt.efi {
-						opts = append(opts, qemu.WithBios("/usr/share/ovmf/OVMF.fd"))
+					opts := []qemu.Option{qemu.WithStdin(inr), qemu.WithStdout(io.MultiWriter(outw, os.Stdout)), qemu.WithStderr(io.Discard), qemu.WithMemory(2048), qemu.WithCPUs(2), qemu.WithArch(plat.arch)}
+					if tt.efi || efiOnly {
+						opts = append(opts, qemu.WithBios(plat.firmware))
 					}
 					if err := qemu.Run(ctx, out, opts...); err != nil && !success.Load() {
 						t.Fatalf("failed to run qemu: %v", err)
